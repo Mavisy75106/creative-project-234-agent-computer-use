@@ -1,0 +1,447 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Agent Computer Use Command Center</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{background:#0a0a0f;color:#e0e0e0;font-family:'SF Mono',Consolas,monospace;overflow-x:hidden}
+#app{display:flex;flex-direction:column;min-height:100vh}
+header{text-align:center;padding:16px 10px 8px;border-bottom:1px solid #1a1a2e}
+header h1{font-size:1.1em;background:linear-gradient(90deg,#00d4ff,#7b2fff);-webkit-background-clip:text;-webkit-text-fill-color:transparent;letter-spacing:2px}
+header p{font-size:.65em;color:#666;margin-top:2px}
+#hud{display:flex;justify-content:space-between;align-items:center;padding:6px 16px;background:#0d0d14;border-bottom:1px solid #1a1a2e;font-size:.7em;flex-wrap:wrap;gap:4px}
+#hud span{color:#888}#hud .val{color:#00d4ff}
+#mode-bar{display:flex;justify-content:center;gap:4px;padding:8px;background:#0d0d14;border-bottom:1px solid #1a1a2e;flex-wrap:wrap}
+.mode-btn{padding:5px 10px;background:#111;border:1px solid #333;color:#888;border-radius:4px;cursor:pointer;font-family:inherit;font-size:.7em;transition:all .2s}
+.mode-btn:hover{border-color:#00d4ff;color:#00d4ff}
+.mode-btn.active{background:linear-gradient(90deg,#00d4ff22,#7b2fff22);border-color:#00d4ff;color:#00d4ff;box-shadow:0 0 8px #00d4ff44}
+#canvas-wrap{flex:1;display:flex;position:relative;min-height:400px}
+canvas{display:block;width:100%;flex:1;background:#08080f}
+#log-panel{height:140px;background:#08080f;border-top:1px solid #1a1a2e;overflow:hidden;display:flex;flex-direction:column}
+#log-panel h3{font-size:.65em;color:#444;padding:4px 10px;background:#0a0a10;flex-shrink:0}
+#log{flex:1;overflow-y:auto;padding:4px 10px;font-size:.6em;line-height:1.6}
+#log div{border-bottom:1px solid #111118;padding:1px 0}
+#log .act{color:#00d4ff}#log .click{color:#ff6b35}#log .type{color:#44d460}
+#log .nav{color:#aa88ff}#log .err{color:#ff4466}#log .sys{color:#666}
+#controls{display:flex;justify-content:center;gap:12px;padding:8px;background:#0d0d14;border-top:1px solid #1a1a2e;flex-wrap:wrap}
+.ctrl-btn{padding:5px 14px;background:#111;border:1px solid #333;color:#888;border-radius:4px;cursor:pointer;font-family:inherit;font-size:.7em;transition:all .2s}
+.ctrl-btn:hover{border-color:#7b2fff;color:#7b2fff}
+.ctrl-btn.go{border-color:#00d4ff;color:#00d4ff}
+.ctrl-btn.go:hover{background:#00d4ff22}
+@media(max-width:600px){header h1{font-size:.85em}#hud{font-size:.6em}#log{font-size:.55em}}
+</style>
+</head>
+<body>
+<div id="app">
+<header>
+<h1>⌨️ AGENT COMPUTER USE COMMAND CENTER</h1>
+<p>Cloudflare Computer — Agent-to-Desktop Interaction Visualizer</p>
+</header>
+<div id="hud">
+<span>AGENT: <span class="val" id="agentName">Agent-α</span></span>
+<span>ACTIONS: <span class="val" id="actionCount">0</span></span>
+<span>CYCLE: <span class="val" id="cycleCount">0</span></span>
+<span>TRUST: <span class="val" id="trustScore">92%</span></span>
+<span>CONFIDENCE: <span class="val" id="confScore">0%</span></span>
+</div>
+<div id="mode-bar">
+<button class="mode-btn active" data-mode="screen">🖥️ 螢幕捕捉</button>
+<button class="mode-btn" data-mode="pipeline">⚡ 動作決策</button>
+<button class="mode-btn" data-mode="radar">🎯 能力雷達</button>
+<button class="mode-btn" data-mode="history">📜 指令軌跡</button>
+</div>
+<div id="canvas-wrap"><canvas id="c"></canvas></div>
+<div id="log-panel"><h3>⬡ EVENT LOG</h3><div id="log"></div></div>
+<div id="controls">
+<button class="ctrl-btn go" id="btnSimulate">▶ 模擬 Agent 動作</button>
+<button class="ctrl-btn" id="btnReset">↺ 重置</button>
+<button class="ctrl-btn" id="btnBreach">⚠ 模擬誤操作</button>
+</div>
+</div>
+<script>
+// Seeded PRNG
+function mulberry32(a){return function(){a|=0;a=a+0x6D2B79F5|0;var t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+const rng=mulberry32(42);
+const MODES=['screen','pipeline','radar','history'];
+let mode='screen',simulating=false,simIdx=0,cycle=0,actions=0;
+const canvas=document.getElementById('c');
+const ctx=canvas.getContext('2d');
+let W,H;
+function resize(){const r=document.getElementById('canvas-wrap');W=canvas.width=r.clientWidth*devicePixelRatio;H=canvas.height=r.clientHeight*devicePixelRatio;ctx.scale(devicePixelRatio,devicePixelRatio)}
+resize();window.addEventListener('resize',resize);
+
+// HUD
+const hudAction=document.getElementById('actionCount');
+const hudCycle=document.getElementById('cycleCount');
+const hudTrust=document.getElementById('trustScore');
+const hudConf=document.getElementById('confScore');
+const logEl=document.getElementById('log');
+function hudSet(){hudAction.textContent=actions;hudCycle.textContent=cycle;hudTrust.textContent=(92+(rng()*.6-.3)*10|0)+'%'}
+function addLog(msg,cls='sys'){const d=document.createElement('div');d.className=cls;d.textContent=`[${new Date().toLocaleTimeString()}] ${msg}`;logEl.prepend(d);while(logEl.children.length>200)logEl.removeChild(logEl.lastChild)}
+
+// Mode buttons
+document.querySelectorAll('.mode-btn').forEach(b=>{b.addEventListener('click',()=>{document.querySelectorAll('.mode-btn').forEach(x=>x.classList.remove('active'));b.classList.add('active');mode=b.dataset.mode;addLog(`切換模式 → ${mode.toUpperCase()}`,'sys')})});
+// Keyboard
+document.addEventListener('keydown',e=>{const idx=MODES.indexOf(mode);if(e.key==='ArrowRight'||e.key==='ArrowDown'){e.preventDefault();mode=MODES[(idx+1)%MODES.length];document.querySelectorAll('.mode-btn').forEach(x=>x.classList.remove('active'));document.querySelectorAll('.mode-btn')[MODES.indexOf(mode)].classList.add('active');addLog(`切換模式 → ${mode.toUpperCase()}`,'sys')}if(e.key==='ArrowLeft'||e.key==='ArrowUp'){e.preventDefault();mode=MODES[(idx+3)%MODES.length];document.querySelectorAll('.mode-btn').forEach(x=>x.classList.remove('active'));document.querySelectorAll('.mode-btn')[MODES.indexOf(mode)].classList.add('active');addLog(`切換模式 → ${mode.toUpperCase()}`,'sys')}});
+
+// Touch swipe
+let tx=0;canvas.addEventListener('touchstart',e=>{tx=e.touches[0].clientX},{passive:true});
+canvas.addEventListener('touchend',e=>{const dx=e.changedTouches[0].clientX-tx;if(Math.abs(dx)>50){const idx=MODES.indexOf(mode);if(dx>0){mode=MODES[(idx+3)%MODES.length]}else{mode=MODES[(idx+1)%MODES.length]}document.querySelectorAll('.mode-btn').forEach(x=>x.classList.remove('active'));document.querySelectorAll('.mode-btn')[MODES.indexOf(mode)].classList.add('active');addLog(`觸控切換 → ${mode.toUpperCase()}`,'sys')}});
+
+// Action queue for simulation
+const actionsQueue=[
+{type:'click',target:'Search Bar',desc:'Agent clicks search bar to start query'},
+{type:'type',target:'Search Bar',desc:'Types: "cloudflare computer use API"'},
+{type:'click',target:'Search Button',desc:'Agent clicks search button'},
+{type:'nav',target:'Results Page',desc:'Agent scrolls to first result'},
+{type:'click',target:'API Documentation',desc:'Agent clicks API doc link'},
+{type:'type',target:'Code Editor',desc:'Types: curl -X POST https://api.cloudflare.com'},
+{type:'click',target:'Copy Button',desc:'Agent copies code snippet'},
+{type:'click',target:'Terminal',desc:'Agent activates terminal window'},
+{type:'nav',target:'Terminal',desc:'Agent presses Enter to execute command'},
+{type:'click',target:'Response Viewer',desc:'Agent opens JSON response viewer'},
+{type:'type',target:'Output Field',desc:'Agent extracts API token'},
+{type:'click',target:'Save Button',desc:'Agent saves config file'},
+{type:'click',target:'Browser Tab',desc:'Agent switches to verification tab'},
+{type:'nav',target:'Dashboard',desc:'Agent navigates to dashboard'},
+{type:'click',target:'Settings Panel',desc:'Agent opens settings'},
+{type:'type',target:'Config Input',desc:'Types new API endpoint config'},
+{type:'click',target:'Apply Button',desc:'Agent applies configuration'},
+{type:'nav',target:'Status Indicator',desc:'Agent checks deployment status'},
+{type:'click',target:'Log Viewer',desc:'Agent reviews operation logs'},
+{type:'type',target:'Command Bar',desc:'Types: cf workers deploy --prod'}
+];
+
+// Simulation
+const btnSim=document.getElementById('btnSimulate');
+const btnReset=document.getElementById('btnReset');
+const btnBreach=document.getElementById('btnBreach');
+btnSim.addEventListener('click',()=>{if(!simulating){simulating=true;simIdx=0;addLog('▶ Agent 模擬啟動','act');simulate()}});
+btnReset.addEventListener('click',()=>{simulating=false;cycle=0;actions=0;hudSet();addLog('↺ 系統重置','sys');logEl.innerHTML=''});
+btnBreach.addEventListener('click',()=>{addLog('⚠ 模擬誤操作：Agent 誤刪 production config','err');if(Math.random()>.3){addLog('  → 自動恢復：從 git restore','act');hudConf.textContent=(92+(rng()*.6-.3)*8|0)+'%';addLog('  → 信任度維持 '+(88+(rng()*4|0))+'%','act')}});
+
+function simulate(){
+if(!simulating||simIdx>=actionsQueue.length){simulating=false;if(simIdx>=actionsQueue.length)addLog('■ 模擬完成 — 所有指令執行完畢','act');return}
+const a=actionsQueue[simIdx];
+actions++;cycle++;hudSet();
+addLog(`[${a.type}] ${a.desc}`,a.type);
+// Trigger particle effect based on type
+if(a.type==='click')addParticles('click');
+else if(a.type==='type')addParticles('type');
+else if(a.type==='nav')addParticles('nav');
+else addParticles('data');
+simIdx++;
+setTimeout(simulate,800+rng()*400);
+}
+
+// Particles
+const particles=[];
+const particleColors={click:'#ff6b35',type:'#44d460',nav:'#aa88ff',data:'#00d4ff'};
+function addParticles(type){
+const c=particleColors[type]||'#00d4ff';
+for(let i=0;i<15;i++){particles.push({x:W/devicePixelRatio*.3+rng()*W/devicePixelRatio*.4,y:H/devicePixelRatio*.3+rng()*H/devicePixelRatio*.4,vx:(rng()-.5)*4,vy:(rng()-.5)*4,life:1,color:c,size:1+rng()*2})}
+}
+
+function updateParticles(){
+for(let i=particles.length-1;i>=0;i--){
+const p=particles[i];p.x+=p.vx;p.y+=p.vy;p.life-=.02;p.vx*=.98;p.vy*=.98;
+if(p.life<=0)particles.splice(i,1);
+}}
+
+// ============ MODE 1: SCREEN CAPTURE ============
+function drawScreen(){
+const cw=W/devicePixelRatio,ch=H/devicePixelRatio;
+// Background grid
+ctx.strokeStyle='#0f0f18';ctx.lineWidth=.5;
+for(let x=0;x<cw;x+=20){ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,ch);ctx.stroke()}
+for(let y=0;y<ch;y+=20){ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(cw,y);ctx.stroke()}
+
+// Mock desktop
+const dx=30,dy=40,dw=cw-60,dh=ch-80;
+// Desktop shadow
+ctx.shadowColor='#00d4ff22';ctx.shadowBlur=20;
+ctx.fillStyle='#0e0e18';ctx.strokeStyle='#1a1a2e';ctx.lineWidth=1;
+roundRect(ctx,dx,dy,dw,dh,6);ctx.fill();ctx.stroke();
+ctx.shadowBlur=0;
+
+// Title bar
+ctx.fillStyle='#141420';ctx.fillRect(dx+1,dy+1,dw-2,28);
+// Traffic lights
+['#ff5f57','#febc2e','#28c840'].forEach((c,i)=>{ctx.fillStyle=c;ctx.beginPath();ctx.arc(dx+16+i*18,dy+14,5,0,Math.PI*2);ctx.fill()});
+ctx.fillStyle='#444';ctx.font='11px monospace';ctx.textAlign='center';
+ctx.fillText('Terminal — agent@desktop:~/workspace',dx+dw/2,dy+18);
+
+// Terminal content
+ctx.textAlign='left';ctx.font='12px monospace';
+const lines=[
+'$ cloudflared tunnel --login',
+'  ✅ Connected — tunnel ID: a3f8c2e1',
+'$ cloudflared tunnel route dns agent-ops',
+'  ✅ DNS record created: agent.ops.local',
+'$ cloudflared tunnel',
+'  🖥️ Computer Use: ACTIVE',
+'$ echo "Agent session started"',
+'  Agent session started',
+'$ cfctl deploy --env production',
+'  🚀 Deploying... ████████░░ 80%',
+];
+lines.forEach((l,i)=>{
+const ly=dy+48+i*18;
+if(l.startsWith('$')){ctx.fillStyle='#00d4ff';ctx.fillText(l,dx+16,ly)}
+else if(l.includes('✅')){ctx.fillStyle='#44d460';ctx.fillText(l,dx+16,ly)}
+else if(l.includes('🖥️')){ctx.fillStyle='#7b2fff';ctx.fillText(l,dx+16,ly)}
+else if(l.includes('🚀')){ctx.fillStyle='#ff6b35';ctx.fillText(l,dx+16,ly)}
+else{ctx.fillStyle='#888';ctx.fillText(l,dx+16,ly)}
+});
+
+// Scan line animation
+const scanY=dy+28+((Date.now()%3000)/3000)*(dh-28);
+ctx.strokeStyle='#00d4ff33';ctx.lineWidth=1;
+ctx.beginPath();ctx.moveTo(dx,scanY);ctx.lineTo(dx+dw,scanY);ctx.stroke();
+
+// Cursor blink
+if(Math.floor(Date.now()/500)%2){
+ctx.fillStyle='#00d4ff';ctx.font='12px monospace';
+ctx.textAlign='left';
+const lastLine=dy+48+lines.length*18;
+ctx.fillRect(dx+dw-60,lastLine-12,8,14);
+}
+
+// Floating action indicators
+const t=Date.now()/1000;
+const indicators=[
+{x:dx+dw-50,y:dy+60,label:'CLICK',color:'#ff6b35'},{x:dx+dw-50,y:dy+90,label:'TYPE',color:'#44d460'},
+{x:dx+16,y:dy+dh-30,label:'NAV',color:'#aa88ff'},{x:dx+dw/2,y:dy+dh-16,label:'SCROLL',color:'#00d4ff'}
+];
+indicators.forEach(ind=>{
+const pulse=Math.sin(t*3+ind.x)*.3+.7;
+ctx.globalAlpha=pulse*.6;ctx.fillStyle=ind.color;ctx.font='9px monospace';ctx.textAlign='center';
+ctx.fillText(ind.label,ind.x,ind.y);ctx.globalAlpha=1;
+});
+
+// Particles
+particles.forEach(p=>{
+ctx.globalAlpha=p.life*.6;ctx.fillStyle=p.color;
+ctx.beginPath();ctx.arc(p.x,p.y,p.size,0,Math.PI*2);ctx.fill();
+});
+ctx.globalAlpha=1;
+}
+function roundRect(c,x,y,w,h,r){c.beginPath();c.moveTo(x+r,y);c.lineTo(x+w-r,y);c.quadraticCurveTo(x+w,y,x+w,y+r);c.lineTo(x+w,y+h-r);c.quadraticCurveTo(x+w,y+h,x+w-r,y+h);c.lineTo(x+r,y+h);c.quadraticCurveTo(x,y+h,x,y+h-r);c.lineTo(x,y+r);c.quadraticCurveTo(x,y,x+r,y);c.closePath()}
+
+// ============ MODE 2: ACTION PIPELINE ============
+const pipelineStages=[
+{name:'PERCEPTION',color:'#00d4ff',desc:'Screenshot → OCR → Element Detection'},
+{name:'DECISION',color:'#7b2fff',desc:'LLM Reasoning → Action Selection'},
+{name:'EXECUTION',color:'#ff6b35',desc:'Click/Type/Scroll → OS Interface'},
+{name:'OBSERVATION',color:'#44d460',desc:'Result Verification → Confidence Check'},
+];
+let pipeT=0;
+function drawPipeline(){
+const cw=W/devicePixelRatio,ch=H/devicePixelRatio;
+pipeT+=.005;
+ctx.fillStyle='#08080f';ctx.fillRect(0,0,cw,ch);
+// Grid
+ctx.strokeStyle='#0c0c14';ctx.lineWidth=.5;
+for(let x=0;x<cw;x+=30){ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,ch);ctx.stroke()}
+for(let y=0;y<ch;y+=30){ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(cw,y);ctx.stroke()}
+
+const cx=cw/2;const startY=60;const gap=40;
+pipelineStages.forEach((s,i)=>{
+const y=startY+i*(80+gap);
+// Stage box
+ctx.fillStyle='#0e0e18';ctx.strokeStyle=s.color+'44';ctx.lineWidth=1;
+roundRect(ctx,cx-120,y,240,70,8);ctx.fill();ctx.stroke();
+// Title
+ctx.fillStyle=s.color;ctx.font='bold 13px monospace';ctx.textAlign='center';
+ctx.fillText(s.name,cx,y+22);
+// Description
+ctx.fillStyle='#666';ctx.font='10px monospace';ctx.fillText(s.desc,cx,y+42);
+// Status indicator
+const pulse=Math.sin(pipeT*2+i)*.3+.7;
+ctx.fillStyle=s.color;ctx.globalAlpha=pulse;
+ctx.beginPath();ctx.arc(cx+110,y+35,4,0,Math.PI*2);ctx.fill();ctx.globalAlpha=1;
+// Arrow between stages
+if(i<pipelineStages.length-1){
+const ay=y+80;
+ctx.strokeStyle=s.color+'66';ctx.lineWidth=2;
+ctx.beginPath();ctx.moveTo(cx,ay);ctx.lineTo(cx,ay+35);ctx.stroke();
+// Arrow head
+ctx.fillStyle=s.color+'66';
+ctx.beginPath();ctx.moveTo(cx,ay+40);ctx.lineTo(cx-5,ay+32);ctx.lineTo(cx+5,ay+32);ctx.closePath();ctx.fill();
+}
+});
+
+// Animated particles flowing through pipeline
+for(let i=0;i<5;i++){
+const progress=(pipeT*.5+i*.2)%1;
+for(let s=0;s<pipelineStages.length-1;s++){
+const y1=startY+s*(80+gap)+80;const y2=startY+(s+1)*(80+gap);
+const frac=progress;const py=y1+(y2-y1)*frac;
+if(py>y1&&py<y2){
+ctx.fillStyle=pipelineStages[s].color;ctx.globalAlpha=.8;
+ctx.beginPath();ctx.arc(cx+Math.sin(pipeT+i)*8,py,3,0,Math.PI*2);ctx.fill();
+ctx.globalAlpha=1;
+}
+}
+}
+
+// Side stats
+const stats=[
+{label:'Tokens/sec',val:(142+rng()*20|0).toString(),color:'#00d4ff'},
+{label:'Latency',val:(120+rng()*30|0)+'ms',color:'#ff6b35'},
+{label:'Success Rate',val:(96+rng()*3|0)+'%',color:'#44d460'},
+];
+ctx.textAlign='left';ctx.font='11px monospace';
+stats.forEach((st,i)=>{
+const sy=ch-100+i*28;
+ctx.fillStyle='#444';ctx.fillText(st.label+':',cx-200,sy);
+ctx.fillStyle=st.color;ctx.fillText(st.val,cx-40,sy);
+});
+}
+
+// ============ MODE 3: CAPABILITY RADAR ============
+const agents=[
+{name:'Agent-α',color:'#00d4ff',values:[.9,.8,.95,.7,.85,.75]},
+{name:'Agent-β',color:'#7b2fff',values:[.7,.95,.7,.9,.8,.7]},
+{name:'Agent-γ',color:'#ff6b35',values:[.6,.7,.8,.85,.75,.95]},
+];
+const radarLabels=['Click Accuracy','Text Input','Scroll/Navigate','File Ops','API Calls','Error Recovery'];
+function drawRadar(){
+const cw=W/devicePixelRatio,ch=H/devicePixelRatio;
+ctx.fillStyle='#08080f';ctx.fillRect(0,0,cw,ch);
+const cx=cw/2,cy=ch/2-20;const maxR=Math.min(cx,cy)-80;const n=agents[0].values.length;
+// Grid rings
+for(let ring=1;ring<=5;ring++){
+const r=maxR*ring/5;
+ctx.strokeStyle='#1a1a2e';ctx.lineWidth=.5;
+ctx.beginPath();
+for(let i=0;i<=n;i++){const a=-Math.PI/2+i*2*Math.PI/n;const x=cx+r*Math.cos(a);const y=cy+r*Math.sin(a);i===0?ctx.moveTo(x,y):ctx.lineTo(x,y)}
+ctx.closePath();ctx.stroke();
+}
+// Axis lines
+for(let i=0;i<n;i++){
+const a=-Math.PI/2+i*2*Math.PI/n;
+ctx.strokeStyle='#1a1a2e';ctx.lineWidth=.5;
+ctx.beginPath();ctx.moveTo(cx,cy);ctx.lineTo(cx+maxR*Math.cos(a),cy+maxR*Math.sin(a));ctx.stroke();
+}
+// Labels
+ctx.font='10px monospace';ctx.fillStyle='#888';ctx.textAlign='center';
+for(let i=0;i<n;i++){
+const a=-Math.PI/2+i*2*Math.PI/n;
+const lx=cx+(maxR+20)*Math.cos(a);const ly=cy+(maxR+20)*Math.sin(a);
+ctx.fillText(radarLabels[i],lx,ly+4);
+}
+// Agent polygons
+agents.forEach(ag=>{
+ctx.fillStyle=ag.color+'22';ctx.strokeStyle=ag.color;ctx.lineWidth=1.5;
+ctx.beginPath();
+for(let i=0;i<=n;i++){
+const idx=i%n;const a=-Math.PI/2+i*2*Math.PI/n;
+const r=maxR*ag.values[idx];
+const x=cx+r*Math.cos(a);const y=cy+r*Math.sin(a);
+i===0?ctx.moveTo(x,y):ctx.lineTo(x,y);
+}
+ctx.closePath();ctx.fill();ctx.stroke();
+// Vertex dots
+for(let i=0;i<n;i++){
+const a=-Math.PI/2+i*2*Math.PI/n;const r=maxR*ag.values[i];
+ctx.fillStyle=ag.color;ctx.beginPath();ctx.arc(cx+r*Math.cos(a),cy+r*Math.sin(a),2.5,0,Math.PI*2);ctx.fill();
+}
+});
+// Legend
+ctx.font='11px monospace';ctx.textAlign='left';
+agents.forEach((ag,i)=>{
+const ly=ch-60+i*22;
+ctx.fillStyle=ag.color;ctx.fillRect(cx-160,ly,12,12);
+ctx.fillStyle='#aaa';ctx.fillText(ag.name,cx-140,ly+10);
+});
+// Title
+ctx.textAlign='center';ctx.fillStyle='#aaa';ctx.font='12px monospace';
+ctx.fillText('AGENT CAPABILITY RADAR — Multi-dimensional skill comparison',cx,28);
+}
+
+// ============ MODE 4: COMMAND HISTORY ============
+const commandHistory=[];
+for(let i=0;i<15;i++){
+commandHistory.push({
+time:(10+i/6|0)+':'+((i*4)%60|0).toString().padStart(2,'0'),
+type:['click','type','nav','exec'][i%4],
+action:['search','edit','scroll','run','copy','save','open','deploy'][i%8],
+target:['browser','terminal','editor','dashboard','clipboard','disk','api','server'][i%8],
+confidence:70+rng()*25|0,
+success:i%10!==7
+});
+}
+let histScroll=0;
+function drawHistory(){
+const cw=W/devicePixelRatio,ch=H/devicePixelRatio;
+ctx.fillStyle='#08080f';ctx.fillRect(0,0,cw,ch);
+// Timeline line
+const tx=80;ctx.strokeStyle='#1a1a2e';ctx.lineWidth=2;
+ctx.beginPath();ctx.moveTo(tx,40);ctx.lineTo(tx,ch-40);ctx.stroke();
+// Glow on timeline
+ctx.strokeStyle='#00d4ff11';ctx.lineWidth=6;
+ctx.beginPath();ctx.moveTo(tx,40);ctx.lineTo(tx,ch-40);ctx.stroke();
+
+commandHistory.forEach((cmd,i)=>{
+const y=40+i*((ch-80)/15)+((ch-80)/30);
+const pulse=Math.sin(Date.now()/1000+i)*.2+.8;
+// Dot
+ctx.fillStyle=cmd.success?'#44d460':'#ff4466';
+ctx.globalAlpha=pulse;
+ctx.beginPath();ctx.arc(tx,y,5,0,Math.PI*2);ctx.fill();
+ctx.globalAlpha=1;
+// Inner glow
+ctx.fillStyle=cmd.success?'#44d46044':'#ff446644';
+ctx.beginPath();ctx.arc(tx,y,12,0,Math.PI*2);ctx.fill();
+
+// Time label
+ctx.fillStyle='#555';ctx.font='9px monospace';ctx.textAlign='right';
+ctx.fillText(cmd.time,tx-10,y+3);
+
+// Action type indicator
+const typeColor={click:'#ff6b35',type:'#44d460',nav:'#aa88ff',exec:'#00d4ff'}[cmd.type];
+ctx.fillStyle=typeColor;ctx.font='9px monospace';ctx.textAlign='left';
+ctx.fillText(cmd.type.toUpperCase(),tx+14,y+3);
+
+// Action description
+ctx.fillStyle='#888';ctx.font='10px monospace';
+ctx.fillText(`${cmd.action} → ${cmd.target}`,tx+65,y+3);
+
+// Confidence bar
+const barX=tx+250;const barW=Math.min(80,(cw-barX-10));
+ctx.fillStyle='#1a1a2e';ctx.fillRect(barX,y-4,barW,8);
+ctx.fillStyle=cmd.confidence>85?'#44d460':cmd.confidence>60?'#febc2e':'#ff4466';
+ctx.fillRect(barX,y-4,barW*cmd.confidence/100,8);
+ctx.fillStyle='#666';ctx.font='8px monospace';ctx.textAlign='left';
+ctx.fillText(cmd.confidence+'%',barX+barW+4,y+3);
+});
+
+// Stats bar
+const statsY=ch-16;
+ctx.fillStyle='#333';ctx.font='10px monospace';ctx.textAlign='left';
+const succ=commandHistory.filter(c=>c.success).length;
+ctx.fillText(`Total: ${commandHistory.length}  |  Success: ${succ}  |  Errors: ${commandHistory.length-succ}  |  Avg Confidence: ${(commandHistory.reduce((s,c)=>s+c.confidence,0)/commandHistory.length|0)}%`,12,statsY);
+}
+
+// ============ MAIN LOOP ============
+function frame(){
+updateParticles();
+ctx.clearRect(0,0,W,H);
+switch(mode){
+case 'screen':drawScreen();break;
+case 'pipeline':drawPipeline();break;
+case 'radar':drawRadar();break;
+case 'history':drawHistory();break;
+}
+requestAnimationFrame(frame);
+}
+frame();
+addLog('Agent Computer Use Command Center 初始化完成','sys');
+addLog('提示：使用模式按鈕或左右箭鍵切換視圖','sys');
+addLog('點擊「模擬 Agent 動作」開始自動化流程','sys');
+</script>
+</body>
+</html>
